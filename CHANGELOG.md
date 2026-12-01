@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/kaitencloud/cli/compare/v0.2.0...v0.3.0) (2026-12-01)
+
+
+### Features
+
+* delete a service account and revoke its tokens ([#14](https://github.com/kaitencloud/cli/issues/14)) ([f6f3e90](https://github.com/kaitencloud/cli/commit/f6f3e90944f4ecd07693a4831db3b2f9322ab36a))
+* set and remove individual instance metadata keys ([#13](https://github.com/kaitencloud/cli/issues/13)) ([483559b](https://github.com/kaitencloud/cli/commit/483559bb01ba077f39f5a8dedbcd46d98a866446))
+
 ## [0.2.0](https://github.com/kaitencloud/cli/compare/v0.1.0...v0.2.0) (2026-11-16)
 
 
