@@ -134,6 +134,7 @@ type releaseInputFlags struct {
 	description  string
 	componentIDs []string
 	slug         string
+	releaseNote  string
 }
 
 func (f *releaseInputFlags) register(cmd *cobra.Command) {
@@ -141,10 +142,12 @@ func (f *releaseInputFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.description, "description", "", "Release description")
 	cmd.Flags().StringArrayVar(&f.componentIDs, "component-id", nil, "Component ID, repeat for multiple values")
 	cmd.Flags().StringVar(&f.slug, "slug", "", "Release slug")
+	cmd.Flags().StringVar(&f.releaseNote, "release-note", "",
+		"Release notes in Markdown; a release is immutable, so they are set at creation or never")
 }
 
 func (f *releaseInputFlags) changed(cmd *cobra.Command) bool {
-	return anyFlagChanged(cmd, "version", "description", "component-id", "slug")
+	return anyFlagChanged(cmd, "version", "description", "component-id", "slug", "release-note")
 }
 
 func (f *releaseInputFlags) build(cmd *cobra.Command) func() (sdk.ReleaseInput, error) {
@@ -158,6 +161,7 @@ func (f *releaseInputFlags) build(cmd *cobra.Command) func() (sdk.ReleaseInput, 
 			Description:  optionalString(cmd, "description", f.description),
 			ComponentIDs: f.componentIDs,
 			Slug:         optionalString(cmd, "slug", f.slug),
+			ReleaseNote:  optionalString(cmd, "release-note", f.releaseNote),
 		}, nil
 	}
 }
