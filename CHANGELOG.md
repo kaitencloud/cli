@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/kaitencloud/cli/compare/v0.3.0...v0.4.0) (2026-12-04)
+
+
+### Features
+
+* write a release's notes when creating it ([#16](https://github.com/kaitencloud/cli/issues/16)) ([44a1787](https://github.com/kaitencloud/cli/commit/44a178751c58125f693861c940770a17287d0336))
+
 ## [0.3.0](https://github.com/kaitencloud/cli/compare/v0.2.0...v0.3.0) (2026-12-01)
 
 
