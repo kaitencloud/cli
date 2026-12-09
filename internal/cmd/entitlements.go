@@ -279,7 +279,8 @@ func (f *entitlementInputFlags) register(cmd *cobra.Command) {
 	cmd.Flags().Int32Var(&f.displayOrder, "display-order", 0, "Sort order in customer-facing components, ascending")
 	cmd.Flags().StringArrayVar(&f.sources, "source", nil,
 		"A source of a combined entitlement, as <entitlement-slug> or <entitlement-slug>=<weight>, the weight an exact "+
-			"decimal (1 when left out); repeat for each source. Makes the entitlement combined; on update, replaces every source")
+			"decimal (1 when left out); repeat it, or separate sources with commas. Makes the entitlement combined; on update, "+
+			"replaces every source")
 }
 
 // registerLimitScope adds --limit-scope to create only. The API sets an entitlement's
@@ -405,6 +406,13 @@ func (f *entitlementInputFlags) setSources(cmd *cobra.Command, input *sdk.Entitl
 // The weight is sent as written, an exact decimal the API checks: no float conversion
 // rounds 0.1 on the way. A source without a weight is sent without one, which is 1.
 func parseSources(values []string) ([]sdk.EntitlementSource, error) {
+	// Each --source may list several, comma-separated, as the SOURCES column prints them.
+	var split []string
+	for _, value := range values {
+		split = append(split, strings.Split(value, ",")...)
+	}
+	values = split
+
 	sources := make([]sdk.EntitlementSource, 0, len(values))
 	seen := make(map[string]bool, len(values))
 	for _, value := range values {

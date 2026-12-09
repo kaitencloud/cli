@@ -3,8 +3,12 @@ package cmd
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/kaitencloud/sdk-go"
 )
 
 const (
@@ -209,5 +213,55 @@ func TestUsageExportOfOneResource(t *testing.T) {
 	expectExitCode(t, code, exitOK)
 	if got := api.only(t).query.Get("resourceKey"); got != "workspace:42" {
 		t.Errorf("resourceKey = %q", got)
+	}
+}
+
+// TestAMalformedResourceKeyIsRefusedBeforeAnyRequest pins the CLI's own check of
+// --resource-key: the SDK checks a key it puts in a path, but history and export send
+// theirs as a query filter, which would otherwise reach the API.
+func TestAMalformedResourceKeyIsRefusedBeforeAnyRequest(t *testing.T) {
+	server, api := givenUsageAPI(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		writeTestJSON(w, http.StatusOK, `{"items":[],"hasMore":false}`)
+	})
+
+	commands := [][]string{
+		{"instances", "usage", "history", "acme-prod", "seats"},
+		{"instances", "usage", "export", "acme-prod", "seats", "--output-file", filepath.Join(t.TempDir(), "usage.csv")},
+		{"instances", "usage", "get", "acme-prod", "seats"},
+		{"instances", "usage", "report", "acme-prod", "seats", "--value", "1"},
+	}
+	for _, command := range commands {
+		for _, key := range []string{"a b", ".", "..", strings.Repeat("x", 129)} {
+			args := append([]string{"--base-url", server.URL}, command...)
+			_, stderr, code := runCapturingError(t, append(args, "--resource-key", key)...)
+			if code != exitUsage || !strings.Contains(stderr, "a resource key must be 1 to 128 characters") {
+				t.Errorf("%v --resource-key %q: exit %d, stderr %q; want %d and the key's rule", command[2], key, code, stderr, exitUsage)
+			}
+		}
+	}
+	if api.count() != 0 {
+		t.Fatalf("requests = %d, want none", api.count())
+	}
+}
+
+// TestSourcesTakeTheFormTheListPrints pins --source against the SOURCES column: a cell
+// pasted as one --source is the same sources as one flag per source.
+func TestSourcesTakeTheFormTheListPrints(t *testing.T) {
+	one, half := "1", "0.5"
+	sources := &[]sdk.EntitlementSource{{EntitlementSlug: "monthly-orders", Weight: &one}, {EntitlementSlug: "monthly-reservations", Weight: &half}}
+
+	pasted, err := parseSources([]string{formatSources(sources)})
+	if err != nil {
+		t.Fatalf("parseSources(%q) error = %v", formatSources(sources), err)
+	}
+	repeated, err := parseSources([]string{"monthly-orders=1", "monthly-reservations=0.5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(pasted, repeated) || !reflect.DeepEqual(pasted, *sources) {
+		t.Errorf("pasted = %+v, repeated = %+v", pasted, repeated)
+	}
+	if _, err := parseSources([]string{"monthly-orders=1,"}); err == nil {
+		t.Error("a trailing comma names no entitlement, and is refused")
 	}
 }

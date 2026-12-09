@@ -50,7 +50,8 @@ var refusalHints = []struct {
 }
 
 // hintedError puts a plain explanation in front of an error, and keeps the error itself
-// for errors.Is, errors.As and the exit code.
+// for errors.Is, errors.As and the exit code. explainError writes the hints of the
+// refusals below, and explainAIError those of the AI operations.
 type hintedError struct {
 	hint string
 	err  error
@@ -67,8 +68,7 @@ func explainError(err error) error {
 		return nil
 	}
 	var hinted *hintedError
-	var aiHinted *aiHintedError
-	if errors.As(err, &hinted) || errors.As(err, &aiHinted) {
+	if errors.As(err, &hinted) {
 		return err
 	}
 	for _, entry := range refusalHints {

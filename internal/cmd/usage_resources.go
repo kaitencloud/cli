@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -20,15 +21,25 @@ func addResourceKeyFlag(cmd *cobra.Command, value *string, usage string) {
 		usage+": 1 to 128 characters of letters, digits, '.', '_', ':' and '-'")
 }
 
+// resourceKeyPattern is the API's grammar for a resource key; "." and ".." match it and
+// are refused besides.
+var resourceKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
 // resourceKeyGiven reports whether the invocation named a resource, and refuses an empty
 // one: left empty, the SDK would read it as no resource and act on the entitlement's own
-// counter or on every resource, which is not what the operator wrote.
+// counter or on every resource, which is not what the operator wrote. A key the API
+// would refuse is refused here, before any request: the SDK checks a key it puts in a
+// path, but "usage history" and "usage export" send theirs as a query filter.
 func resourceKeyGiven(cmd *cobra.Command, value string) (bool, error) {
 	if !flagChanged(cmd, resourceKeyFlagName) {
 		return false, nil
 	}
 	if value == "" {
 		return false, errUsagef("--%s is empty: name the resource, or leave the flag out", resourceKeyFlagName)
+	}
+	if !resourceKeyPattern.MatchString(value) || value == "." || value == ".." {
+		return false, errUsagef("--%s %q: a resource key must be 1 to 128 characters of letters, digits, '.', '_', ':' and '-', and neither '.' nor '..'",
+			resourceKeyFlagName, value)
 	}
 	return true, nil
 }

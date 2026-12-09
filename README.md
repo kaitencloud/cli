@@ -310,7 +310,8 @@ the sources re-values the usage every instance reads, the current window include
 An inline `entitlements update` that names no `--source` sends the sources back as it
 read them; `--file` and `--payload` must carry them, as `entitlements get --output json`
 prints them. `entitlements list` shows them in its `SOURCES` column, in the form
-`--source` takes.
+`--source` takes: `--source scrape-credits=0.4,crawl-credits` is the same as the two flags
+above.
 
 #### Entitlements counted per resource
 
