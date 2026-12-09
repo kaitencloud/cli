@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/kaitencloud/cli/compare/v0.3.0...v0.4.0) (2026-12-09)
+
+
+### Features
+
+* combined entitlements and usage counted per resource ([#18](https://github.com/kaitencloud/cli/issues/18)) ([eadb79e](https://github.com/kaitencloud/cli/commit/eadb79ec41a84a2609785948f914ad079de5d3e0))
+* write a release's notes when creating it ([#16](https://github.com/kaitencloud/cli/issues/16)) ([44a1787](https://github.com/kaitencloud/cli/commit/44a178751c58125f693861c940770a17287d0336))
+
 ## [0.3.0](https://github.com/kaitencloud/cli/compare/v0.2.0...v0.3.0) (2026-12-01)
 
 
