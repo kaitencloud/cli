@@ -3,7 +3,7 @@ module github.com/kaitencloud/cli
 go 1.25.0
 
 require (
-	github.com/kaitencloud/sdk-go v0.7.1-0.20261209111208-53af73a9792a
+	github.com/kaitencloud/sdk-go v0.7.1-0.20261209152213-0ca5ab8e0ab9
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	gopkg.in/yaml.v3 v3.0.1

@@ -395,7 +395,7 @@ func (f *entitlementInputFlags) setSources(cmd *cobra.Command, input *sdk.Entitl
 	if err != nil {
 		return err
 	}
-	combined := sdk.EntitlementUsageSourceCombined
+	combined := sdk.UsageSourceCombined
 	input.UsageSource = &combined
 	input.Sources = sources
 	return nil
