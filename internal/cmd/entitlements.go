@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/kaitencloud/cli/internal/output"
 	"github.com/kaitencloud/sdk-go"
@@ -29,7 +30,11 @@ func newEntitlementsListCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
 		Short: "List entitlements",
-		Args:  cobra.NoArgs,
+		Long: `List entitlements. LIMIT SCOPE says what a NUMBER entitlement's limit applies to:
+INSTANCE, one counter per instance, or RESOURCE, one counter per resource of an
+instance. SOURCES lists what a combined entitlement sums, as <entitlement-slug>=<weight>,
+the form --source takes.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, _, err := newClient(cmd)
 			if err != nil {
@@ -43,10 +48,12 @@ func newEntitlementsListCommand() *cobra.Command {
 			}
 			rows := make([][]string, 0, len(items))
 			for _, item := range items {
-				rows = append(rows, []string{item.Name, deref(item.Slug), string(deref(item.Type))})
+				rows = append(rows, []string{
+					item.Name, deref(item.Slug), string(deref(item.Type)), string(deref(item.LimitScope)), formatSources(item.Sources),
+				})
 			}
 			return writeStructured(cmd, output.FormatTable, items, output.Table{
-				Columns: []string{"NAME", "SLUG", "TYPE"},
+				Columns: []string{"NAME", "SLUG", "TYPE", "LIMIT SCOPE", "SOURCES"},
 				Rows:    rows,
 			})
 		},
@@ -80,7 +87,28 @@ func newEntitlementsCreateCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create an entitlement from --file, --payload, or inline flags",
-		Args:  cobra.NoArgs,
+		Long: `Create an entitlement from --file, --payload, or inline flags.
+
+A combined entitlement's usage is the weighted sum of the usage of other entitlements,
+its sources: give each with --source, at least two. It is shown, never enforced: each
+source is still reported, granted and limited on its own, and the combined entitlement
+takes no usage report and no License grant. Its sources are NUMBER entitlements
+aggregated by SUM or COUNT that count per instance and share one reset window, which
+the combined entitlement takes.
+
+--limit-scope RESOURCE makes a NUMBER entitlement count per resource: one counter per
+resource of an instance (a project, a site), each measured against the same limit.
+Usage is then reported with --resource-key. The limit scope and whether an entitlement
+is combined are set once, at creation.`,
+		Args: cobra.NoArgs,
+		Example: `  # Research credits: one scrape is worth 0.4 credit, one crawl a whole one
+  kaiten entitlements create --name "Research credits" --slug research-credits \
+    --type NUMBER --aggregation-method SUM \
+    --source scrape-credits=0.4 --source crawl-credits
+
+  # Seats counted per workspace, each workspace against the same limit
+  kaiten entitlements create --name "Seats per workspace" --slug seats-per-workspace \
+    --type NUMBER --aggregation-method SUM --limit-scope RESOURCE`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			inputValue, err := resolveInput(file, payload, inline.changed(cmd), inline.build(cmd))
 			if err != nil {
@@ -102,6 +130,7 @@ func newEntitlementsCreateCommand() *cobra.Command {
 	addInputSourceFlags(cmd, &file, &payload, "entitlement")
 	inline.register(cmd)
 	inline.registerSlug(cmd)
+	inline.registerLimitScope(cmd)
 	return cmd
 }
 
@@ -114,12 +143,16 @@ func newEntitlementsUpdateCommand() *cobra.Command {
 		Long: "Update an entitlement. The API replaces an entitlement with what it is sent: a field\n" +
 			"left out is reset, and a periodic entitlement's reset period and anchor have to be sent\n" +
 			"back as they are. Inline flags change only the fields they name: the command reads the\n" +
-			"entitlement first and sends every other field back unchanged. --file and --payload are\n" +
-			"sent as written, so they carry every field the entitlement keeps.",
+			"entitlement first and sends every other field back unchanged, a combined entitlement's\n" +
+			"sources included. --source replaces the sources and weights as a whole, which re-values\n" +
+			"the usage every instance reads, the current window included. --file and --payload are\n" +
+			"sent as written, so they carry every field the entitlement keeps, a combined\n" +
+			"entitlement's sources too: the API refuses an update of one without them.",
 		Args: cobra.ExactArgs(1),
 		Example: `  kaiten entitlements update monthly-orders --warning-threshold-percent 80
   kaiten entitlements update menu-items --description "Dishes on the menu" --display-order 1
-  kaiten entitlements update locations --icon ""`,
+  kaiten entitlements update locations --icon ""
+  kaiten entitlements update research-credits --source scrape-credits=0.5 --source crawl-credits`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
@@ -147,7 +180,7 @@ func newEntitlementsUpdateCommand() *cobra.Command {
 				if err != nil {
 					return sdk.EntitlementInput{}, err
 				}
-				return inline.applyTo(cmd, current), nil
+				return inline.applyTo(cmd, current)
 			})
 			if err != nil {
 				return err
@@ -212,6 +245,8 @@ type entitlementInputFlags struct {
 	saleUnitFactor          float64
 	userFacing              bool
 	displayOrder            int32
+	sources                 []string
+	limitScope              string
 }
 
 // optionalFlags are the inline flags of the optional fields, the ones build and applyTo both
@@ -219,7 +254,7 @@ type entitlementInputFlags struct {
 var optionalFlags = []string{
 	"reset-period", "reset-anchor", "warning-threshold-percent",
 	"icon", "unit-singular", "unit-plural", "sale-unit-singular", "sale-unit-plural", "sale-unit-factor",
-	"user-facing", "display-order",
+	"user-facing", "display-order", "source",
 }
 
 func (f *entitlementInputFlags) register(cmd *cobra.Command) {
@@ -242,6 +277,16 @@ func (f *entitlementInputFlags) register(cmd *cobra.Command) {
 	cmd.Flags().Float64Var(&f.saleUnitFactor, "sale-unit-factor", 0, "Base units in one sale unit")
 	cmd.Flags().BoolVar(&f.userFacing, "user-facing", false, "Show the entitlement in customer-facing components")
 	cmd.Flags().Int32Var(&f.displayOrder, "display-order", 0, "Sort order in customer-facing components, ascending")
+	cmd.Flags().StringArrayVar(&f.sources, "source", nil,
+		"A source of a combined entitlement, as <entitlement-slug> or <entitlement-slug>=<weight>, the weight an exact "+
+			"decimal (1 when left out); repeat for each source. Makes the entitlement combined; on update, replaces every source")
+}
+
+// registerLimitScope adds --limit-scope to create only. The API sets an entitlement's
+// limit scope once: its update accepts the stored one back and refuses any other.
+func (f *entitlementInputFlags) registerLimitScope(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.limitScope, "limit-scope", "",
+		"What a NUMBER entitlement's limit applies to: INSTANCE (the default) or RESOURCE, one counter per resource (set once, never changed)")
 }
 
 // registerSlug adds --slug to create only. The API never renames an entitlement:
@@ -252,7 +297,7 @@ func (f *entitlementInputFlags) registerSlug(cmd *cobra.Command) {
 }
 
 func (f *entitlementInputFlags) changed(cmd *cobra.Command) bool {
-	return anyFlagChanged(cmd, append([]string{"name", "description", "type", "aggregation-method", "group-slug", "slug"},
+	return anyFlagChanged(cmd, append([]string{"name", "description", "type", "aggregation-method", "group-slug", "slug", "limit-scope"},
 		optionalFlags...)...)
 }
 
@@ -269,6 +314,10 @@ func (f *entitlementInputFlags) build(cmd *cobra.Command) func() (sdk.Entitlemen
 			AggregationMethod: optionalEnum[sdk.EntitlementAggregationMethod](cmd, "aggregation-method", f.aggregationMethod),
 			GroupSlugs:        f.groupSlugs,
 			Slug:              optionalString(cmd, "slug", f.slug),
+			LimitScope:        optionalEnum[sdk.EntitlementLimitScope](cmd, "limit-scope", f.limitScope),
+		}
+		if err := f.setSources(cmd, &input); err != nil {
+			return sdk.EntitlementInput{}, err
 		}
 		f.setOptional(cmd, &input)
 		return input, nil
@@ -279,8 +328,10 @@ func (f *entitlementInputFlags) build(cmd *cobra.Command) func() (sdk.Entitlemen
 // fields the invocation names changed. The API replaces an entitlement with what it is sent,
 // resetting a field left out and refusing an update that drops a periodic entitlement's
 // window, so every field the operator did not mention is sent back as it was read. Groups
-// are the exception: left out, they stay as they are.
-func (f *entitlementInputFlags) applyTo(cmd *cobra.Command, current sdk.Entitlement) sdk.EntitlementInput {
+// are the exception: left out, they stay as they are. A combined entitlement's sources are
+// sent back too, since the API refuses an update of one without them, and so are its usage
+// source and limit scope, which the API accepts unchanged.
+func (f *entitlementInputFlags) applyTo(cmd *cobra.Command, current sdk.Entitlement) (sdk.EntitlementInput, error) {
 	input := sdk.EntitlementInput{
 		Name:                    current.Name,
 		Description:             current.Description,
@@ -297,6 +348,11 @@ func (f *entitlementInputFlags) applyTo(cmd *cobra.Command, current sdk.Entitlem
 		SaleUnitFactor:          current.SaleUnitFactor,
 		UserFacing:              current.UserFacing,
 		DisplayOrder:            current.DisplayOrder,
+		UsageSource:             current.UsageSource,
+		LimitScope:              current.LimitScope,
+	}
+	if current.Sources != nil {
+		input.Sources = *current.Sources
 	}
 
 	if flagChanged(cmd, "name") {
@@ -314,9 +370,81 @@ func (f *entitlementInputFlags) applyTo(cmd *cobra.Command, current sdk.Entitlem
 	if flagChanged(cmd, "group-slug") {
 		input.GroupSlugs = f.groupSlugs
 	}
+	if flagChanged(cmd, "source") {
+		// A combined entitlement takes its window from its sources, and the API
+		// refuses the stored one once the sources move to another: new sources go
+		// without it, unless the invocation names one.
+		input.ResetPeriod, input.ResetAnchor = nil, nil
+	}
+	if err := f.setSources(cmd, &input); err != nil {
+		return sdk.EntitlementInput{}, err
+	}
 	f.setOptional(cmd, &input)
 
-	return input
+	return input, nil
+}
+
+// setSources writes the sources --source names onto input, and marks the entitlement
+// combined, which having sources means. A source the invocation names twice is a usage
+// error: the API would refuse it, and which weight was meant cannot be told.
+func (f *entitlementInputFlags) setSources(cmd *cobra.Command, input *sdk.EntitlementInput) error {
+	if !flagChanged(cmd, "source") {
+		return nil
+	}
+	sources, err := parseSources(f.sources)
+	if err != nil {
+		return err
+	}
+	combined := sdk.EntitlementUsageSourceCombined
+	input.UsageSource = &combined
+	input.Sources = sources
+	return nil
+}
+
+// parseSources reads --source values, each <entitlement-slug> or <entitlement-slug>=<weight>.
+// The weight is sent as written, an exact decimal the API checks: no float conversion
+// rounds 0.1 on the way. A source without a weight is sent without one, which is 1.
+func parseSources(values []string) ([]sdk.EntitlementSource, error) {
+	sources := make([]sdk.EntitlementSource, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		slug, weight, hasWeight := strings.Cut(value, "=")
+		slug, weight = strings.TrimSpace(slug), strings.TrimSpace(weight)
+		if slug == "" {
+			return nil, errUsagef("--source %q names no entitlement: use <entitlement-slug> or <entitlement-slug>=<weight>", value)
+		}
+		if hasWeight && weight == "" {
+			return nil, errUsagef("--source %q has an empty weight: give one, or leave out '=' for a weight of 1", value)
+		}
+		if seen[slug] {
+			return nil, errUsagef("--source names %q twice: give each source once", slug)
+		}
+		seen[slug] = true
+
+		source := sdk.EntitlementSource{EntitlementSlug: slug}
+		if hasWeight {
+			source.Weight = &weight
+		}
+		sources = append(sources, source)
+	}
+	return sources, nil
+}
+
+// formatSources renders a combined entitlement's sources the way --source takes them,
+// <entitlement-slug>=<weight>, so a table cell can be read back into a command line.
+func formatSources(sources *[]sdk.EntitlementSource) string {
+	if sources == nil {
+		return ""
+	}
+	parts := make([]string, 0, len(*sources))
+	for _, source := range *sources {
+		part := source.EntitlementSlug
+		if source.Weight != nil {
+			part += "=" + *source.Weight
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, ",")
 }
 
 // setOptional writes onto input the optional fields the invocation names, for create and

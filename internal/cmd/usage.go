@@ -12,7 +12,7 @@ import (
 )
 
 func newInstancesUsageHistoryCommand() *cobra.Command {
-	var from, to, transactionID string
+	var from, to, transactionID, resourceKey string
 	var limit int32
 
 	cmd := &cobra.Command{
@@ -23,12 +23,20 @@ the order it accepted them, with the counter before and after each one and the
 limit it was gated on.
 
 The range defaults to the last 30 days. A --from earlier than the start of the
-organization's usage history is refused (exit code 5).`,
+organization's usage history is refused (exit code 5).
+
+On an entitlement that counts per resource, each report names its resource in a
+RESOURCE column, and --resource-key keeps one resource's reports. A combined
+entitlement has no history of its own: read its sources'.`,
 		Args: cobra.ExactArgs(2),
 		Example: `  kaiten instances usage history acme-prod tokens
   kaiten instances usage history acme-prod tokens --from 2026-10-01T00:00:00Z --limit 100
-  kaiten instances usage history acme-prod tokens --transaction-id llm-call:9f2c:tokens`,
+  kaiten instances usage history acme-prod tokens --transaction-id llm-call:9f2c:tokens
+  kaiten instances usage history acme-prod seats-per-workspace --resource-key workspace:42`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := resourceKeyGiven(cmd, resourceKey); err != nil {
+				return err
+			}
 			fromTime, err := parseTimeFlag(from, "from")
 			if err != nil {
 				return err
@@ -48,15 +56,28 @@ organization's usage history is refused (exit code 5).`,
 				From:          fromTime,
 				To:            toTime,
 				TransactionID: transactionID,
+				ResourceKey:   resourceKey,
 				Limit:         optionalInt32(limit),
 			})
 			if err != nil {
 				return err
 			}
 
+			// The RESOURCE column appears for an entitlement that counts per
+			// resource only, so the history of any other keeps its columns.
+			perResource := false
+			for _, item := range items {
+				if item.ResourceKey != nil {
+					perResource = true
+				}
+			}
+			columns := []string{"SEQ", "REPORTED AT", "BEHAVIOR", "VALUE", "BEFORE", "AFTER", "DELTA", "LIMIT", "TRANSACTION ID"}
+			if perResource {
+				columns = append([]string{"SEQ", "RESOURCE"}, columns[1:]...)
+			}
 			rows := make([][]string, 0, len(items))
 			for _, item := range items {
-				rows = append(rows, []string{
+				row := []string{
 					fmt.Sprint(item.ReportSeq),
 					formatTimeValue(item.ReportedAt),
 					string(item.Behavior),
@@ -66,10 +87,14 @@ organization's usage history is refused (exit code 5).`,
 					item.Delta,
 					stringOrEmpty(item.LimitValue),
 					stringOrEmpty(item.TransactionId),
-				})
+				}
+				if perResource {
+					row = append([]string{row[0], stringOrEmpty(item.ResourceKey)}, row[1:]...)
+				}
+				rows = append(rows, row)
 			}
 			return writeStructured(cmd, output.FormatTable, items, output.Table{
-				Columns: []string{"SEQ", "REPORTED AT", "BEHAVIOR", "VALUE", "BEFORE", "AFTER", "DELTA", "LIMIT", "TRANSACTION ID"},
+				Columns: columns,
 				Rows:    rows,
 			})
 		},
@@ -79,12 +104,13 @@ organization's usage history is refused (exit code 5).`,
 	cmd.Flags().StringVar(&to, "to", "", "Only reports accepted before this RFC3339 timestamp (default: now)")
 	cmd.Flags().StringVar(&transactionID, "transaction-id", "", "Only the report sent with this idempotency key")
 	cmd.Flags().Int32Var(&limit, "limit", 0, "Fetch at most this many reports")
+	addResourceKeyFlag(cmd, &resourceKey, "Only the reports of this resource, on an entitlement that counts per resource")
 
 	return cmd
 }
 
 func newInstancesUsageExportCommand() *cobra.Command {
-	var from, to, format, outputFile string
+	var from, to, format, outputFile, resourceKey string
 	var instance, instanceID, entitlement, entitlementID string
 
 	cmd := &cobra.Command{
@@ -97,6 +123,8 @@ With an instance and an entitlement, the export covers that pair, up to 366 days
 per run. Without them, it covers the whole organization, up to 31 days per run,
 and --instance, --instance-id, --entitlement and --entitlement-id narrow it; the
 ID filters reach deleted instances and entitlements, whose reports are kept.
+--resource-key narrows the export of a pair to one resource, on an entitlement that
+counts per resource. A combined entitlement has no reports of its own to export.
 
 The range defaults to the last 30 days. A --from earlier than the start of the
 organization's usage history is refused (exit code 5). The --output flag does not
@@ -115,10 +143,19 @@ apply: the export is written as it arrives, in --format.`,
     --format json --output-file usage-september.ndjson
 
   # A deleted instance's reports, by ID
-  kaiten instances usage export --instance-id 3f1c... --output-file old-instance.csv`,
+  kaiten instances usage export --instance-id 3f1c... --output-file old-instance.csv
+
+  # One resource's reports
+  kaiten instances usage export acme-prod seats-per-workspace --resource-key workspace:42`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 2 && anyFlagChanged(cmd, "instance", "instance-id", "entitlement", "entitlement-id") {
 				return errUsagef("--instance, --instance-id, --entitlement and --entitlement-id narrow an organization export; drop them, or drop the two arguments")
+			}
+			if _, err := resourceKeyGiven(cmd, resourceKey); err != nil {
+				return err
+			}
+			if len(args) == 0 && resourceKey != "" {
+				return errUsagef("--resource-key narrows the export of one instance and entitlement; give <instance-slug> <entitlement-slug>")
 			}
 			if format != string(sdk.UsageExportCSV) && format != string(sdk.UsageExportJSON) {
 				return errUsagef("--format must be csv or json")
@@ -141,7 +178,7 @@ apply: the export is written as it arrives, in --format.`,
 			var export *sdk.UsageExport
 			if len(args) == 2 {
 				export, err = client.Instances.ExportUsageReports(ctx, args[0], args[1], &sdk.UsageExportOptions{
-					From: fromTime, To: toTime, Format: sdk.UsageExportFormat(format),
+					From: fromTime, To: toTime, Format: sdk.UsageExportFormat(format), ResourceKey: resourceKey,
 				})
 			} else {
 				export, err = client.Instances.ExportOrganizationUsageReports(ctx, &sdk.OrganizationUsageExportOptions{
@@ -167,6 +204,7 @@ apply: the export is written as it arrives, in --format.`,
 	cmd.Flags().StringVar(&instanceID, "instance-id", "", "Organization export: only this instance (ID; reaches a deleted one)")
 	cmd.Flags().StringVar(&entitlement, "entitlement", "", "Organization export: only this entitlement (slug)")
 	cmd.Flags().StringVar(&entitlementID, "entitlement-id", "", "Organization export: only this entitlement (ID; reaches a deleted one)")
+	addResourceKeyFlag(cmd, &resourceKey, "Export of a pair: only the reports of this resource")
 
 	return cmd
 }

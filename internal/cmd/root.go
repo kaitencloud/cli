@@ -42,7 +42,7 @@ func run(version, commit, date string) int {
 		return exitOK
 	}
 
-	fmt.Fprintln(os.Stderr, err)
+	fmt.Fprintln(os.Stderr, explainError(err))
 	return exitCode(cmd, err)
 }
 
