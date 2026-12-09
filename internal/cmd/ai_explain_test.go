@@ -279,7 +279,7 @@ func jsonInt(value int) string {
 }
 
 // runCapturingError is runCapturing with the error line Execute prints on stderr, which
-// the root command leaves to its caller.
+// the root command leaves to its caller, explained as Execute explains it.
 func runCapturingError(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
 	var stdout, stderr strings.Builder
@@ -289,7 +289,7 @@ func runCapturingError(t *testing.T, args ...string) (string, string, int) {
 	root.SetArgs(args)
 	cmd, err := root.ExecuteC()
 	if err != nil {
-		stderr.WriteString(err.Error())
+		stderr.WriteString(explainError(err).Error())
 	}
 	return stdout.String(), stderr.String(), exitCode(cmd, err)
 }

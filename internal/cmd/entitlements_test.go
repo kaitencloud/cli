@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -211,5 +212,196 @@ func expectBody(t *testing.T, got, want map[string]any) {
 		gotJSON, _ := json.Marshal(got)
 		wantJSON, _ := json.Marshal(want)
 		t.Fatalf("request body = %s, want %s", gotJSON, wantJSON)
+	}
+}
+
+// combinedEntitlementBody is research-credits as the API reads it back: a combined
+// entitlement whose usage is the weighted sum of two sources, with the window it takes
+// from them.
+const combinedEntitlementBody = `{
+  "id": "ent_2", "name": "Research credits", "slug": "research-credits", "description": null,
+  "type": "NUMBER", "aggregationMethod": "SUM", "usageSource": "COMBINED_USAGE", "limitScope": "INSTANCE",
+  "resetPeriod": "MONTH", "resetAnchor": "CALENDAR",
+  "sources": [{"entitlementSlug": "scrape-credits", "weight": "0.4"}, {"entitlementSlug": "crawl-credits", "weight": "1"}]
+}`
+
+// TestEntitlementsCreateCombinedFromSourceFlags pins how --source reads: one flag per
+// source, <entitlement-slug>=<weight>, the weight sent as the exact decimal written and
+// left out when the flag gives none. Naming a source makes the entitlement combined.
+func TestEntitlementsCreateCombinedFromSourceFlags(t *testing.T) {
+	api := givenRoutes(t, map[string]route{
+		"POST /entitlements": {status: http.StatusCreated, body: combinedEntitlementBody},
+	})
+	givenIsolatedConfig(t)
+
+	runSuccessfully(t, "--base-url", api.URL, "entitlements", "create",
+		"--name", "Research credits", "--slug", "research-credits", "--type", "NUMBER", "--aggregation-method", "SUM",
+		"--source", "scrape-credits=0.4", "--source", "crawl-credits")
+
+	expectBody(t, api.calls()[0].body, map[string]any{
+		"name":              "Research credits",
+		"description":       nil,
+		"slug":              "research-credits",
+		"type":              "NUMBER",
+		"aggregationMethod": "SUM",
+		"usageSource":       "COMBINED_USAGE",
+		"sources": []any{
+			map[string]any{"entitlementSlug": "scrape-credits", "weight": "0.4"},
+			map[string]any{"entitlementSlug": "crawl-credits"},
+		},
+	})
+}
+
+func TestEntitlementsCreatePerResource(t *testing.T) {
+	api := givenRoutes(t, map[string]route{
+		"POST /entitlements": {status: http.StatusCreated, body: `{"name": "Seats per workspace", "limitScope": "RESOURCE"}`},
+	})
+	givenIsolatedConfig(t)
+
+	out := runSuccessfully(t, "--base-url", api.URL, "entitlements", "create",
+		"--name", "Seats per workspace", "--type", "NUMBER", "--limit-scope", "RESOURCE")
+
+	expectBody(t, api.calls()[0].body, map[string]any{
+		"name":        "Seats per workspace",
+		"description": nil,
+		"type":        "NUMBER",
+		"limitScope":  "RESOURCE",
+	})
+	expectOutputContains(t, out, "limitScope: RESOURCE")
+}
+
+// TestEntitlementsSourceFlagMistakesSendNothing pins the --source values the CLI refuses
+// itself, as usage errors, before any request.
+func TestEntitlementsSourceFlagMistakesSendNothing(t *testing.T) {
+	for name, sources := range map[string][]string{
+		"a source named twice": {"scrape-credits=0.4", "scrape-credits=1"},
+		"an empty weight":      {"scrape-credits=", "crawl-credits"},
+		"no entitlement":       {"=0.4", "crawl-credits"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := givenRoutes(t, map[string]route{})
+			givenIsolatedConfig(t)
+
+			args := []string{"--base-url", api.URL, "entitlements", "create", "--name", "Research credits"}
+			for _, source := range sources {
+				args = append(args, "--source", source)
+			}
+			code, err := executeForExitCode(t, args...)
+			if code != exitUsage || err == nil || !strings.Contains(err.Error(), "--source") {
+				t.Fatalf("exit %d, error %v; want a usage error naming --source", code, err)
+			}
+			if len(api.calls()) != 0 {
+				t.Fatalf("calls = %d, want none", len(api.calls()))
+			}
+		})
+	}
+}
+
+// TestEntitlementsUpdateKeepsACombinedEntitlementsSources pins the read-modify-write for a
+// combined entitlement: the API refuses an update of one without its sources, so an inline
+// update that names none sends back what it read, with its usage source and limit scope.
+func TestEntitlementsUpdateKeepsACombinedEntitlementsSources(t *testing.T) {
+	api := givenRoutes(t, map[string]route{
+		"GET /entitlements/research-credits": {status: http.StatusOK, body: combinedEntitlementBody},
+		"PUT /entitlements/research-credits": {status: http.StatusNoContent},
+	})
+	givenIsolatedConfig(t)
+
+	runSuccessfully(t, "--base-url", api.URL, "entitlements", "update", "research-credits", "--description", "Research, in credits")
+
+	expectBody(t, api.calls()[1].body, map[string]any{
+		"name":              "Research credits",
+		"description":       "Research, in credits",
+		"type":              "NUMBER",
+		"aggregationMethod": "SUM",
+		"usageSource":       "COMBINED_USAGE",
+		"limitScope":        "INSTANCE",
+		"resetPeriod":       "MONTH",
+		"resetAnchor":       "CALENDAR",
+		"sources": []any{
+			map[string]any{"entitlementSlug": "scrape-credits", "weight": "0.4"},
+			map[string]any{"entitlementSlug": "crawl-credits", "weight": "1"},
+		},
+	})
+}
+
+// TestEntitlementsUpdateReplacesTheSources pins --source on update: it replaces the sources
+// as a whole, and leaves the window out, which the combined entitlement takes from its new
+// sources and the API would refuse once they move to another.
+func TestEntitlementsUpdateReplacesTheSources(t *testing.T) {
+	api := givenRoutes(t, map[string]route{
+		"GET /entitlements/research-credits": {status: http.StatusOK, body: combinedEntitlementBody},
+		"PUT /entitlements/research-credits": {status: http.StatusNoContent},
+	})
+	givenIsolatedConfig(t)
+
+	runSuccessfully(t, "--base-url", api.URL, "entitlements", "update", "research-credits",
+		"--source", "scrape-credits=0.5", "--source", "extract-credits=2")
+
+	expectBody(t, api.calls()[1].body, map[string]any{
+		"name":              "Research credits",
+		"description":       nil,
+		"type":              "NUMBER",
+		"aggregationMethod": "SUM",
+		"usageSource":       "COMBINED_USAGE",
+		"limitScope":        "INSTANCE",
+		"sources": []any{
+			map[string]any{"entitlementSlug": "scrape-credits", "weight": "0.5"},
+			map[string]any{"entitlementSlug": "extract-credits", "weight": "2"},
+		},
+	})
+}
+
+// TestEntitlementsCombinedRoundTripsThroughAFile pins that a combined entitlement printed
+// with --output json can be written back with --file: its sources, usage source and limit
+// scope reach the request as they were read.
+func TestEntitlementsCombinedRoundTripsThroughAFile(t *testing.T) {
+	api := givenRoutes(t, map[string]route{
+		"GET /entitlements/research-credits": {status: http.StatusOK, body: combinedEntitlementBody},
+		"PUT /entitlements/research-credits": {status: http.StatusNoContent},
+	})
+	givenIsolatedConfig(t)
+
+	printed := runSuccessfully(t, "--base-url", api.URL, "--output", "json", "entitlements", "get", "research-credits")
+	file := givenInputFile(t, "research-credits.json", printed)
+	runSuccessfully(t, "--base-url", api.URL, "entitlements", "update", "research-credits", "--file", file)
+
+	body := api.calls()[1].body
+	if body["usageSource"] != "COMBINED_USAGE" || body["limitScope"] != "INSTANCE" {
+		t.Fatalf("request body = %v, want the usage source and limit scope read", body)
+	}
+	if !reflect.DeepEqual(body["sources"], []any{
+		map[string]any{"entitlementSlug": "scrape-credits", "weight": "0.4"},
+		map[string]any{"entitlementSlug": "crawl-credits", "weight": "1"},
+	}) {
+		t.Fatalf("request sources = %v, want the sources read", body["sources"])
+	}
+}
+
+func TestEntitlementsListShowsLimitScopeAndSources(t *testing.T) {
+	api := givenRoutes(t, map[string]route{
+		"GET /entitlements": {status: http.StatusOK, body: `{"items": [` + combinedEntitlementBody + `,
+			{"name": "Seats per workspace", "slug": "seats-per-workspace", "type": "NUMBER", "limitScope": "RESOURCE", "description": null}], "hasMore": false}`},
+	})
+	givenIsolatedConfig(t)
+
+	out := runSuccessfully(t, "--base-url", api.URL, "entitlements", "list")
+
+	for _, want := range []string{"LIMIT SCOPE", "SOURCES", "scrape-credits=0.4,crawl-credits=1", "RESOURCE"} {
+		expectOutputContains(t, out, want)
+	}
+}
+
+// TestLimitScopeIsOfferedOnCreateOnly mirrors --slug: the API sets the limit scope once.
+func TestLimitScopeIsOfferedOnCreateOnly(t *testing.T) {
+	root := NewRootCommand()
+	for path, want := range map[string]bool{"entitlements create": true, "entitlements update": false} {
+		cmd, _, err := root.Find(strings.Split(path, " "))
+		if err != nil {
+			t.Fatalf("Find(%q) error = %v", path, err)
+		}
+		if got := cmd.Flags().Lookup("limit-scope") != nil; got != want {
+			t.Errorf("%q offers --limit-scope = %t, want %t", path, got, want)
+		}
 	}
 }

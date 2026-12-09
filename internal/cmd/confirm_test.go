@@ -149,6 +149,7 @@ func TestEveryDestructiveCommandCarriesConfirmFlag(t *testing.T) {
 		"entitlements delete",
 		"feature-flags delete",
 		"instances delete",
+		"instances usage resources delete",
 		"licenses delete",
 		"licenses entitlements delete",
 		"releases delete",

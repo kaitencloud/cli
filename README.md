@@ -160,7 +160,7 @@ accepted.
 | Command                    | Operations                                                                                      |
 | -------------------------- | ----------------------------------------------------------------------------------------------- |
 | `kaiten customers`         | `list`, `get`, `create`, `update`, `delete`                                                     |
-| `kaiten instances`         | `list`, `get`, `create`, `update`, `delete`, `metadata set\|unset`, `audit-trails`, `usage list\|get\|report\|history\|export` |
+| `kaiten instances`         | `list`, `get`, `create`, `update`, `delete`, `metadata set\|unset`, `audit-trails`, `usage list\|get\|report\|history\|export`, `usage resources list\|delete` |
 | `kaiten licenses`          | `list`, `get`, `create`, `update`, `delete`, `entitlements list\|get\|associate\|update\|delete` |
 | `kaiten entitlements`      | `list`, `get`, `create`, `update`, `delete`                                                     |
 | `kaiten entitlement-groups`| `list`, `get`, `create`, `update`, `delete`, `add-entitlement`, `remove-entitlement`, `usage`   |
@@ -286,6 +286,46 @@ invocation does not change, each in its own way:
   hold the value and nothing else. The grant keeps its allowance when the new value is a
   finite number. `--overage-percent` sets another, and the grant is then not read.
 
+#### Combined entitlements
+
+A combined entitlement's usage is the weighted sum of the usage of other entitlements,
+its sources. It is shown, never enforced: each source is still reported, granted and
+limited on its own, and the combined entitlement takes no usage report and no License
+grant. Give each source with `--source <entitlement-slug>=<weight>`, at least two; the
+weight is an exact decimal, and a source written without one weighs 1.
+
+```shell
+# Research credits: one scrape is worth 0.4 credit, one crawl a whole one
+kaiten entitlements create --name "Research credits" --slug research-credits \
+  --type NUMBER --aggregation-method SUM \
+  --source scrape-credits=0.4 --source crawl-credits
+
+# Replace the sources and weights as a whole
+kaiten entitlements update research-credits --source scrape-credits=0.5 --source crawl-credits
+```
+
+The sources are NUMBER entitlements aggregated by `SUM` or `COUNT`, counting per
+instance and sharing one reset window, which the combined entitlement takes. Changing
+the sources re-values the usage every instance reads, the current window included.
+An inline `entitlements update` that names no `--source` sends the sources back as it
+read them; `--file` and `--payload` must carry them, as `entitlements get --output json`
+prints them. `entitlements list` shows them in its `SOURCES` column, in the form
+`--source` takes: `--source scrape-credits=0.4,crawl-credits` is the same as the two flags
+above.
+
+#### Entitlements counted per resource
+
+`--limit-scope RESOURCE` makes a NUMBER entitlement keep one counter per resource of an
+instance (a project, a site), each measured against the same limit. Whether an
+entitlement is combined and its limit scope are set once, at creation.
+
+```shell
+kaiten entitlements create --name "Seats per workspace" --slug seats-per-workspace \
+  --type NUMBER --aggregation-method SUM --limit-scope RESOURCE
+```
+
+Usage metering below shows how to report and read it per resource.
+
 The API numbers the versions of a license itself. `licenses create` has no `--version`,
 and on `licenses update` the flag does not set the version: it states the one the license
 is expected to have, and the API refuses the update when the license has another.
@@ -332,6 +372,38 @@ kaiten instances usage export --from 2026-09-01T00:00:00Z --to 2026-10-01T00:00:
 whose reports are kept. A `--from` before the start of the organization's history
 exits `5`. Exports are written as they arrive and are not bound by the CLI's request
 timeout; `--output-file` only takes its final name once the export is complete.
+
+On an entitlement counted per resource, `--resource-key` names the resource: the
+product's own identifier for it, 1 to 128 characters of letters, digits, `.`, `_`, `:`
+and `-`. The first accepted report for a resource creates its counter. The entitlement's
+own usage is its highest counter, with how many resources hold one and how many are at
+the limit.
+
+```shell
+kaiten instances usage report acme-production seats-per-workspace --value 1 \
+  --resource-key workspace:42
+kaiten instances usage get acme-production seats-per-workspace --resource-key workspace:42
+kaiten instances usage history acme-production seats-per-workspace --resource-key workspace:42
+kaiten instances usage export acme-production seats-per-workspace --resource-key workspace:42
+
+# Every resource with its counter, and forgetting one once it is gone from the product
+kaiten instances usage resources list acme-production seats-per-workspace
+kaiten instances usage resources delete acme-production seats-per-workspace workspace:42
+```
+
+The usage of a combined entitlement lists its sources, each with its own usage and limit
+before its weight. `usage list` sums both kinds up in its `DETAIL` column:
+
+```text
+ENTITLEMENT          LICENSE  VALUE                                          DETAIL
+research-credits     team-v1  {"type":"number","value":240,"event_count":9}  sources: scrape-credits 300 x 0.4, crawl-credits 120 x 1
+seats-per-workspace  team-v1  {"type":"number","value":5,"event_count":5}    resources: 6, 2 at limit
+```
+
+A refusal that comes from the kind of entitlement (a report on a combined one, a report
+without `--resource-key` on one counted per resource, too many resources on an
+instance) exits `5` with a line that says what to do, followed by the API's own
+message.
 
 ### Billing
 

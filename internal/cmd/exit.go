@@ -108,6 +108,12 @@ func exitCode(cmd *cobra.Command, err error) int {
 		return exitUsage
 	}
 
+	// So does a malformed resource key. The API's own refusal of one is an *sdk.Error
+	// that matches the same sentinel, and was classified above as the 4xx it is.
+	if errors.Is(err, sdk.ErrInvalidResourceKey) {
+		return exitUsage
+	}
+
 	var netErr net.Error
 	if errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) {
 		return exitUnavailable

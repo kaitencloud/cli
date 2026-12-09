@@ -258,6 +258,7 @@ func newInstancesUsageCommand() *cobra.Command {
 	cmd.AddCommand(newInstancesUsageReportCommand())
 	cmd.AddCommand(newInstancesUsageHistoryCommand())
 	cmd.AddCommand(newInstancesUsageExportCommand())
+	cmd.AddCommand(newInstancesUsageResourcesCommand())
 	return cmd
 }
 
@@ -265,7 +266,13 @@ func newInstancesUsageListCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list <instance-slug>",
 		Short: "List entitlement usage metrics for an instance",
-		Args:  cobra.ExactArgs(1),
+		Long: `List entitlement usage metrics for an instance.
+
+DETAIL breaks down two kinds of entitlement. A combined one lists its sources, each
+as <entitlement-slug> <usage> x <weight>: its value is the sum of those products. One
+that counts per resource says how many resources hold a counter and how many of them
+are at their limit: its value is the highest of those counters.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, _, err := newClient(cmd)
 			if err != nil {
@@ -283,10 +290,11 @@ func newInstancesUsageListCommand() *cobra.Command {
 					item.EntitlementSlug,
 					item.LicenseSlug,
 					jsonString(item.Value),
+					usageDetail(item),
 				})
 			}
 			return writeStructured(cmd, output.FormatTable, items, output.Table{
-				Columns: []string{"ENTITLEMENT", "LICENSE", "VALUE"},
+				Columns: []string{"ENTITLEMENT", "LICENSE", "VALUE", "DETAIL"},
 				Rows:    rows,
 			})
 		},
@@ -294,24 +302,45 @@ func newInstancesUsageListCommand() *cobra.Command {
 }
 
 func newInstancesUsageGetCommand() *cobra.Command {
-	return &cobra.Command{
+	var resourceKey string
+	cmd := &cobra.Command{
 		Use:   "get <instance-slug> <entitlement-slug>",
 		Short: "Get one entitlement usage metric for an instance",
-		Args:  cobra.ExactArgs(2),
+		Long: `Get one entitlement usage metric for an instance: its value, the limit it is
+measured against and its current window.
+
+A combined entitlement's usage carries its sources, each with its own usage and limit
+before its weight. The usage of one that counts per resource is its highest counter,
+with how many resources hold one and how many are at the limit; --resource-key reads
+one resource's counter instead. A resource nothing was reported for reads 0.`,
+		Args: cobra.ExactArgs(2),
+		Example: `  kaiten instances usage get acme-prod research-credits
+  kaiten instances usage get acme-prod seats-per-workspace --resource-key workspace:42`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			perResource, err := resourceKeyGiven(cmd, resourceKey)
+			if err != nil {
+				return err
+			}
 			client, _, err := newClient(cmd)
 			if err != nil {
 				return err
 			}
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			item, err := client.Instances.GetEntitlementUsageMetric(ctx, args[0], args[1])
+			var item sdk.EntitlementUsage
+			if perResource {
+				item, err = client.Instances.GetEntitlementResourceUsage(ctx, args[0], args[1], resourceKey)
+			} else {
+				item, err = client.Instances.GetEntitlementUsageMetric(ctx, args[0], args[1])
+			}
 			if err != nil {
 				return err
 			}
 			return writeStructured(cmd, output.FormatYAML, item, output.Table{})
 		},
 	}
+	addResourceKeyFlag(cmd, &resourceKey, "Read this resource's counter, on an entitlement that counts per resource")
+	return cmd
 }
 
 func newInstancesUsageReportCommand() *cobra.Command {
@@ -322,6 +351,7 @@ func newInstancesUsageReportCommand() *cobra.Command {
 	var metadataFile string
 	var metadataPayload string
 	var transactionID string
+	var resourceKey string
 
 	cmd := &cobra.Command{
 		Use:   "report <instance-slug> <entitlement-slug> --value <number>",
@@ -335,7 +365,12 @@ report at most once per key, so it is retried on network errors and on 500, 502,
 had already counted is answered from the first time, noted on stderr.
 
 A key already used for a different report is refused (exit code 5): send a
-correction as a new report under a new key.`,
+correction as a new report under a new key.
+
+On an entitlement that counts per resource, --resource-key names the resource the
+report counts on: its first accepted report creates its counter, measured against
+the entitlement's limit. A transaction ID is then scoped to the resource. A combined
+entitlement takes no report: report on its sources.`,
 		Args: cobra.ExactArgs(2),
 		Example: `  # Add to the recorded usage
   kaiten instances usage report acme-prod seats --value 3
@@ -346,8 +381,16 @@ correction as a new report under a new key.`,
 
   # Make it safe to retry: one key per measurement
   kaiten instances usage report acme-prod tokens --value 1200 \
-    --transaction-id llm-call:9f2c:tokens`,
+    --transaction-id llm-call:9f2c:tokens
+
+  # One more seat in workspace 42
+  kaiten instances usage report acme-prod seats-per-workspace --value 1 \
+    --resource-key workspace:42`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			perResource, err := resourceKeyGiven(cmd, resourceKey)
+			if err != nil {
+				return err
+			}
 			hasInline := anyFlagChanged(cmd, "value", "behavior", "metadata-file", "metadata-payload")
 			inputValue, err := resolveInput(file, payload, hasInline, func() (sdk.UsageReportInput, error) {
 				if err := requiredInlineFlag(cmd, "value"); err != nil {
@@ -371,6 +414,10 @@ correction as a new report under a new key.`,
 			// can be replayed under per-run keys.
 			if transactionID != "" {
 				inputValue.TransactionID = transactionID
+			}
+			// Like the key, the flag wins over a resource in --file or --payload.
+			if perResource {
+				inputValue.ResourceKey = resourceKey
 			}
 
 			client, _, err := newClient(cmd)
@@ -399,6 +446,7 @@ correction as a new report under a new key.`,
 	cmd.Flags().StringVar(&metadataFile, "metadata-file", "", "Optional JSON or YAML metadata file")
 	cmd.Flags().StringVar(&metadataPayload, "metadata-payload", "", "Optional inline JSON or YAML metadata object")
 	cmd.Flags().StringVar(&transactionID, "transaction-id", "", "Idempotency key: 1 to 128 characters of letters, digits, '.', '_', ':' and '-'")
+	addResourceKeyFlag(cmd, &resourceKey, "Report on this resource's counter, on an entitlement that counts per resource")
 	return cmd
 }
 

@@ -207,28 +207,17 @@ var aiErrorHints = map[string]string{
 	"RefundAiInference.InvalidReason":          "--reason must be 1 to 500 characters",
 }
 
-type aiHintedError struct {
-	hint string
-	err  *sdk.Error
-}
-
-func (e *aiHintedError) Error() string { return e.hint + " (" + e.err.Error() + ")" }
-
-func (e *aiHintedError) Unwrap() error { return e.err }
-
 func explainAIError(apiErr *sdk.Error) error {
 	hint, ok := aiErrorHints[apiErr.Code]
 	if !ok {
 		return apiErr
 	}
-	if apiErr.Code == "RefundAiInference.ExceedsRefundable" && apiErr.Problem != nil && apiErr.Problem.Errors != nil {
-		for _, detail := range *apiErr.Problem.Errors {
-			if left, ok := detail.Value.(string); ok && detail.Location != nil && *detail.Location == "body.credits" {
-				hint += ": " + left + " left"
-			}
+	if apiErr.Code == "RefundAiInference.ExceedsRefundable" {
+		for _, left := range problemValues(apiErr, "body.credits") {
+			hint += ": " + left + " left"
 		}
 	}
-	return &aiHintedError{hint: hint, err: apiErr}
+	return &hintedError{hint: hint, err: apiErr}
 }
 
 func isTableOutput(format string) bool {
